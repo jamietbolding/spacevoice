@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#060914">
+<title>SpaceVoice</title>
+<style>
+  :root {
+    --bg: #060914;
+    --ink: #eaf2ff;
+    --dim: #8fa3c8;
+    --cyan: #5ee6ff;
+    --amber: #ffc857;
+    --rose: #ff5d7a;
+    --panel: rgba(10, 16, 36, 0.82);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    font-family: ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    overscroll-behavior: none;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  [hidden] { display: none !important; }
+
+  .overlay {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+             max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    background: radial-gradient(ellipse at 50% 40%, rgba(6,9,20,0.35), rgba(6,9,20,0.9));
+    overflow-y: auto;
+  }
+  .card { width: 100%; max-width: 380px; text-align: center; display: flex; flex-direction: column; gap: 18px; }
+  h1 {
+    margin: 0; font-size: clamp(40px, 13vw, 60px); font-weight: 800; letter-spacing: -0.03em; line-height: 1;
+  }
+  h1 span { color: var(--cyan); }
+  .tag { margin: 0; color: var(--dim); font-size: 16px; line-height: 1.45; }
+  .how {
+    list-style: none; margin: 0; padding: 14px 16px; text-align: left;
+    background: var(--panel); border: 1px solid rgba(143,163,200,0.18); border-radius: 16px;
+    display: grid; gap: 10px; font-size: 15px;
+  }
+  .how li { display: grid; grid-template-columns: 30px 1fr; align-items: center; gap: 8px; }
+  .how b { font-size: 20px; text-align: center; color: var(--cyan); font-weight: 700; }
+  .how li:nth-child(n+3) b { color: var(--amber); }
+  button {
+    font: inherit; font-size: 18px; font-weight: 700; color: #04121a;
+    background: var(--cyan); border: 0; border-radius: 999px; padding: 16px 24px;
+    cursor: pointer; box-shadow: 0 0 28px rgba(94,230,255,0.35);
+  }
+  button:active { transform: scale(0.97); }
+  button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  .note { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.4; }
+  .err { margin: 0; color: var(--rose); font-size: 14px; line-height: 1.4; }
+  .big { font-size: 56px; font-weight: 800; margin: 0; font-variant-numeric: tabular-nums; line-height: 1; }
+  .label { margin: 0; color: var(--dim); font-size: 13px; letter-spacing: 0.14em; text-transform: uppercase; }
+  h2 { margin: 0; font-size: 30px; font-weight: 800; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="overlay" id="menu">
+  <div class="card">
+    <h1>Space<span>Voice</span></h1>
+    <p class="tag">Fly the ship with your voice. Hum, whistle or sing.</p>
+    <ul class="how">
+      <li><b>↑</b><span>Higher pitch — the ship climbs</span></li>
+      <li><b>↓</b><span>Lower pitch — the ship dives</span></li>
+      <li><b>»</b><span>Louder — it flies faster</span></li>
+      <li><b>›</b><span>Quieter — it slows down</span></li>
+    </ul>
+    <button id="startBtn" type="button">Start flying</button>
+    <p class="err" id="err" hidden></p>
+    <p class="note">Collect the glowing orbs, dodge the asteroids. Your microphone is only used on this device to steer — nothing is recorded or sent anywhere.</p>
+  </div>
+</div>
+
+<div class="overlay" id="over" hidden>
+  <div class="card">
+    <h2>Ship down</h2>
+    <div><p class="label">Score</p><p class="big" id="finalScore">0</p></div>
+    <p class="tag" id="bestLine"></p>
+    <button id="againBtn" type="button">Fly again</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const NOTES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+
+  let W = 0, H = 0, DPR = 1;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  /* ---------- Microphone: pitch + loudness ---------- */
+  const mic = {
+    ready: false, ctx: null, analyser: null, buf: null,
+    voiced: false, semi: 0, loud: 0, rmsDb: -100,
+    noiseDb: -60, peakDb: -22, hist: [], lostFor: 0,
+    lo: null, hi: null, everVoiced: false,
+  };
+
+  async function initMic() {
+    if (mic.ready) { if (mic.ctx.state !== 'running') await mic.ctx.resume(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error(window.isSecureContext
+        ? 'This browser does not support microphone input.'
+        : 'The microphone only works on a secure (https) page.');
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const actx = new AC();
+    const resumed = actx.resume();
+    // Processing is off so the phone doesn't flatten loudness or filter out whistles.
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    await resumed;
+    const src = actx.createMediaStreamSource(stream);
+    const an = actx.createAnalyser();
+    an.fftSize = 2048; an.smoothingTimeConstant = 0;
+    src.connect(an);
+    mic.ctx = actx; mic.analyser = an; mic.buf = new Float32Array(an.fftSize);
+    mic.ready = true;
+  }
+
+  // YIN pitch detector. Returns frequency in Hz, or 0 when no clear pitch.
+  const yinBuf = new Float32Array(1024);
+  function detectPitch(buf, sr) {
+    const Wn = buf.length >> 1;
+    const tauMin = Math.max(2, Math.floor(sr / 2600));
+    const tauMax = Math.min(Wn - 1, Math.floor(sr / 70));
+    let run = 0, tau, best = -1;
+    yinBuf[0] = 1;
+    for (tau = 1; tau <= tauMax; tau++) {
+      let s = 0;
+      for (let i = 0; i < Wn; i += 2) { const d = buf[i] - buf[i + tau]; s += d * d; }
+      run += s;
+      yinBuf[tau] = run > 0 ? s * tau / run : 1;
+    }
+    for (tau = tauMin; tau < tauMax; tau++) {
+      if (yinBuf[tau] < 0.15) {
+        while (tau + 1 < tauMax && yinBuf[tau + 1] < yinBuf[tau]) tau++;
+        best = tau; break;
+      }
+    }
+    if (best < 0) return 0;
+    const a = yinBuf[best - 1], b = yinBuf[best], c = yinBuf[best + 1];
+    const den = a - 2 * b + c;
+    const shift = den !== 0 ? clamp(0.5 * (a - c) / den, -1, 1) : 0;
+    return sr / (best + shift);
+  }
+
+  function updateMic(dt) {
+    if (!mic.ready) return;
+    const buf = mic.buf;
+    mic.analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    const rmsDb = Math.max(-100, 10 * Math.log10(sum / buf.length + 1e-12));
+    mic.rmsDb = rmsDb;
+
+    const f = rmsDb > -62 ? detectPitch(buf, mic.ctx.sampleRate) : 0;
+    const pitched = f > 0 && rmsDb > mic.noiseDb + 6;
+
+    // Background-noise floor: drops fast, creeps up only while nobody is singing.
+    if (rmsDb < mic.noiseDb) mic.noiseDb += (rmsDb - mic.noiseDb) * Math.min(1, dt * 8);
+    else if (!pitched) mic.noiseDb += Math.min(rmsDb - mic.noiseDb, 3 * dt);
+    mic.noiseDb = clamp(mic.noiseDb, -75, -35);
+
+    const loudLo = mic.noiseDb + 8;
+    if (pitched && rmsDb > mic.peakDb) mic.peakDb = rmsDb;
+    else mic.peakDb -= 0.4 * dt;
+    mic.peakDb = Math.max(mic.peakDb, loudLo + 20, -34);
+
+    if (pitched) {
+      const semi = 69 + 12 * Math.log2(f / 440);
+      mic.hist.push(semi); if (mic.hist.length > 3) mic.hist.shift();
+      const sorted = mic.hist.slice().sort((x, y) => x - y);
+      mic.semi = sorted[sorted.length >> 1];          // median kills octave blips
+      mic.loud = clamp((rmsDb - loudLo) / (mic.peakDb - loudLo), 0, 1);
+      mic.voiced = true; mic.lostFor = 0; mic.everVoiced = true;
+      // The playable pitch range starts around the first note and stretches to fit the singer.
+      if (mic.lo === null) { mic.lo = mic.semi - 6; mic.hi = mic.semi + 6; }
+      if (mic.semi > mic.hi) mic.hi = mic.semi;
+      if (mic.semi < mic.lo) mic.lo = mic.semi;
+      if (mic.hi - mic.lo > 22) {
+        if (mic.semi > (mic.hi + mic.lo) / 2) mic.lo = mic.hi - 22; else mic.hi = mic.lo + 22;
+      }
+    } else {
+      mic.lostFor += dt;
+      if (mic.lostFor > 0.12) { mic.voiced = false; mic.hist.length = 0; mic.loud = 0; }
+    }
+  }
+
+  /* ---------- Game ---------- */
+  const SLOW = 70, FAST = 640;
+  const stars = [];
+  for (let i = 0; i < 110; i++) stars.push({ x: Math.random(), y: Math.random(), z: rand(0.15, 1), tw: rand(0, 6.28) });
+
+  const S = { mode: 'menu', t: 0 };
+  let best = 0;
+  try { best = +localStorage.getItem('spacevoice.best') || 0; } catch (e) {}
+
+  function topPad() { return 64; }
+  function botPad() { return 56; }
+
+  function reset() {
+    Object.assign(S, {
+      mode: 'play', t: 0, dist: 0, bonus: 0, shields: 3, speed: SLOW,
+      y: H / 2, vy: 0, targetY: H / 2, inv: 0, shake: 0,
+      rocks: [], orbs: [], parts: [], nextRock: 900, nextOrb: 400, flash: 0,
+    });
+    mic.lo = mic.hi = null; mic.hist.length = 0;
+  }
+  const shipX = () => Math.max(70, W * 0.22);
+  const score = () => Math.floor(S.dist / 12) + S.bonus;
+
+  function spawnRock() {
+    const r = rand(16, 44), n = 9 + (Math.random() * 4 | 0), pts = [];
+    for (let i = 0; i < n; i++) pts.push(rand(0.72, 1.12));
+    S.rocks.push({ x: W + r + 20, y: rand(topPad() + r * 0.5, H - botPad() - r * 0.5), r, pts,
+                   rot: rand(0, 6.28), spin: rand(-0.9, 0.9), drift: rand(-14, 14) });
+  }
+  function spawnOrb() {
+    S.orbs.push({ x: W + 30, y: rand(topPad() + 20, H - botPad() - 20), r: 11, ph: rand(0, 6.28) });
+  }
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, 6.28), v = rand(40, 240);
+      S.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(0.3, 0.8), max: 0.8, color });
+    }
+  }
+
+  function update(dt) {
+    S.t += dt;
+    if (S.mode !== 'play') return;
+
+    // Loudness -> speed
+    const targetSpeed = mic.voiced ? lerp(SLOW + 60, FAST, Math.pow(mic.loud, 0.85)) : SLOW;
+    S.speed += (targetSpeed - S.speed) * Math.min(1, dt * (targetSpeed > S.speed ? 3.5 : 2.2));
+
+    // Pitch -> altitude (holds altitude while silent)
+    if (mic.voiced && mic.lo !== null) {
+      const t = clamp((mic.semi - mic.lo) / (mic.hi - mic.lo), 0, 1);
+      S.targetY = lerp(H - botPad() - 14, topPad() + 14, t);
+    }
+    S.targetY = clamp(S.targetY, topPad() + 14, H - botPad() - 14);
+    const prevY = S.y;
+    S.y += (S.targetY - S.y) * Math.min(1, dt * 7);
+    S.vy = lerp(S.vy, (S.y - prevY) / Math.max(dt, 1e-3), Math.min(1, dt * 10));
+
+    const dx = S.speed * dt;
+    S.dist += dx;
+    S.inv = Math.max(0, S.inv - dt);
+    S.shake = Math.max(0, S.shake - dt);
+    S.flash = Math.max(0, S.flash - dt);
+
+    const ease = clamp(1 - S.dist / 30000, 0.45, 1);   // field gets denser with distance
+    S.nextRock -= dx;
+    if (S.nextRock <= 0) { spawnRock(); S.nextRock = rand(240, 520) * ease * Math.max(0.8, 420 / Math.max(H, 300)); }
+    S.nextOrb -= dx;
+    if (S.nextOrb <= 0) { spawnOrb(); S.nextOrb = rand(380, 800); }
+
+    const sx = shipX();
+    for (const k of S.rocks) {
+      k.x -= dx; k.y += k.drift * dt; k.rot += k.spin * dt;
+      if (S.inv <= 0 && Math.hypot(k.x - sx, k.y - S.y) < k.r * 0.86 + 13) {
+        S.shields--; S.inv = 1.6; S.shake = 0.35;
+        burst(sx, S.y, '#ff5d7a', 26);
+        if (navigator.vibrate) { try { navigator.vibrate(120); } catch (e) {} }
+        if (S.shields <= 0) { gameOver(); return; }
+      }
+    }
+    for (const o of S.orbs) {
+      o.x -= dx;
+      if (!o.got && Math.hypot(o.x - sx, o.y - S.y) < o.r + 20) {
+        o.got = true; S.bonus += 50; S.flash = 0.25; burst(o.x, o.y, '#ffc857', 14);
+      }
+    }
+    S.rocks = S.rocks.filter(k => k.x > -80);
+    S.orbs = S.orbs.filter(o => o.x > -40 && !o.got);
+    for (const p of S.parts) { p.x += (p.vx - S.speed * 0.5) * dt; p.y += p.vy * dt; p.life -= dt; }
+    S.parts = S.parts.filter(p => p.life > 0);
+  }
+
+  function gameOver() {
+    S.mode = 'over';
+    const sc = score();
+    const isBest = sc > best;
+    if (isBest) { best = sc; try { localStorage.setItem('spacevoice.best', String(best)); } catch (e) {} }
+    $('finalScore').textContent = sc;
+    $('bestLine').textContent = isBest && sc > 0 ? 'New best flight!' : 'Best: ' + best;
+    setTimeout(() => { $('over').hidden = false; }, 550);
+  }
+
+  /* ---------- Drawing ---------- */
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#060914'); g.addColorStop(0.6, '#0b1230'); g.addColorStop(1, '#1a1140');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const scroll = S.mode === 'menu' ? S.t * 40 : (S.dist || 0);
+    const sp = S.mode === 'play' ? S.speed : 60;
+    for (const s of stars) {
+      const x = ((s.x * W - scroll * s.z * 0.35) % W + W) % W;
+      const y = s.y * H;
+      const a = 0.35 + 0.65 * s.z * (0.75 + 0.25 * Math.sin(S.t * 2 + s.tw));
+      const len = 1 + s.z * sp * 0.035;
+      ctx.fillStyle = 'rgba(220,235,255,' + a.toFixed(3) + ')';
+      ctx.fillRect(x, y, len, s.z > 0.7 ? 2 : 1);
+    }
+  }
+
+  function drawShip(x, y) {
+    if (S.inv > 0 && Math.floor(S.t * 14) % 2 === 0) return;
+    const sn = clamp((S.speed - SLOW) / (FAST - SLOW), 0, 1);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(clamp(S.vy / 900, -0.5, 0.5));
+    // flame
+    const fl = 12 + sn * 46 + Math.random() * 6;
+    const fg = ctx.createLinearGradient(-18, 0, -18 - fl, 0);
+    fg.addColorStop(0, 'rgba(255,255,255,0.95)'); fg.addColorStop(0.3, 'rgba(255,200,87,0.9)'); fg.addColorStop(1, 'rgba(255,93,122,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.moveTo(-16, -6); ctx.lineTo(-18 - fl, 0); ctx.lineTo(-16, 6); ctx.closePath(); ctx.fill();
+    // wings
+    ctx.fillStyle = '#3b6cff';
+    ctx.beginPath(); ctx.moveTo(-6, -4); ctx.lineTo(-20, -17); ctx.lineTo(-17, -3); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-6, 4); ctx.lineTo(-20, 17); ctx.lineTo(-17, 3); ctx.closePath(); ctx.fill();
+    // hull
+    ctx.fillStyle = '#eaf2ff';
+    ctx.beginPath(); ctx.moveTo(24, 0); ctx.quadraticCurveTo(6, -11, -17, -8); ctx.lineTo(-17, 8); ctx.quadraticCurveTo(6, 11, 24, 0); ctx.fill();
+    // cockpit
+    ctx.fillStyle = '#5ee6ff';
+    ctx.beginPath(); ctx.ellipse(6, 0, 6, 4, 0, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawRock(k) {
+    ctx.save(); ctx.translate(k.x, k.y); ctx.rotate(k.rot);
+    ctx.beginPath();
+    for (let i = 0; i < k.pts.length; i++) {
+      const a = i / k.pts.length * 6.2832, r = k.r * k.pts[i];
+      if (i) ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); else ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#4b4a66'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#8785ad'; ctx.stroke();
+    ctx.fillStyle = 'rgba(20,18,40,0.45)';
+    ctx.beginPath(); ctx.arc(k.r * 0.25, -k.r * 0.2, k.r * 0.22, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.arc(-k.r * 0.35, k.r * 0.25, k.r * 0.14, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawOrb(o) {
+    const pulse = 1 + 0.15 * Math.sin(S.t * 5 + o.ph);
+    const g = ctx.createRadialGradient(o.x, o.y, 0, o.x, o.y, o.r * 2.6 * pulse);
+    g.addColorStop(0, 'rgba(255,240,190,1)'); g.addColorStop(0.35, 'rgba(255,200,87,0.85)'); g.addColorStop(1, 'rgba(255,200,87,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 2.6 * pulse, 0, 6.2832); ctx.fill();
+  }
+
+  function drawHud() {
+    const safeT = 14, padX = 16;
+    ctx.textBaseline = 'top';
+    ctx.font = '800 30px ui-rounded, "SF Pro Rounded", "Avenir Next", system-ui, sans-serif';
+    ctx.fillStyle = S.flash > 0 ? '#ffc857' : '#eaf2ff';
+    ctx.textAlign = 'left';
+    ctx.fillText(String(score()), padX, safeT);
+    // shields
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.arc(W - padX - 10 - i * 26, safeT + 16, 9, 0, 6.2832);
+      if (i < S.shields) { ctx.fillStyle = '#5ee6ff'; ctx.fill(); }
+      else { ctx.strokeStyle = 'rgba(143,163,200,0.5)'; ctx.lineWidth = 2; ctx.stroke(); }
+    }
+    // speed (loudness) bar
+    const bw = Math.min(W - 2 * padX, 420), bx = (W - bw) / 2, by = H - 30;
+    const sn = clamp((S.speed - SLOW) / (FAST - SLOW), 0, 1);
+    ctx.fillStyle = 'rgba(143,163,200,0.18)';
+    roundRect(bx, by, bw, 8, 4); ctx.fill();
+    ctx.fillStyle = '#ffc857';
+    roundRect(bx, by, Math.max(8, bw * sn), 8, 4); ctx.fill();
+    ctx.font = '600 11px ui-rounded, "Avenir Next", system-ui, sans-serif';
+    ctx.fillStyle = '#8fa3c8'; ctx.textAlign = 'left';
+    ctx.fillText('QUIET · SLOW', bx, by - 16);
+    ctx.textAlign = 'right';
+    ctx.fillText('LOUD · FAST', bx + bw, by - 16);
+    // pitch marker on the right edge
+    const rx = W - 10;
+    ctx.strokeStyle = 'rgba(143,163,200,0.2)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(rx, topPad() + 14); ctx.lineTo(rx, H - botPad() - 14); ctx.stroke();
+    if (mic.voiced) {
+      ctx.fillStyle = '#5ee6ff';
+      ctx.beginPath(); ctx.arc(rx, S.targetY, 5, 0, 6.2832); ctx.fill();
+      const n = Math.round(mic.semi);
+      ctx.font = '700 13px ui-rounded, "Avenir Next", system-ui, sans-serif';
+      ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(NOTES[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1), rx - 12, S.targetY);
+    }
+    // hint
+    if (!mic.voiced && (!mic.everVoiced || mic.lostFor > 2.5)) {
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '700 20px ui-rounded, "Avenir Next", system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(234,242,255,' + (0.6 + 0.4 * Math.sin(S.t * 4)).toFixed(2) + ')';
+      ctx.fillText('Hum, whistle or sing to fly', W / 2, H * 0.3);
+    }
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+
+  function draw() {
+    ctx.save();
+    if (S.shake > 0) ctx.translate(rand(-6, 6) * S.shake * 3, rand(-6, 6) * S.shake * 3);
+    drawBackground();
+    if (S.mode !== 'menu') {
+      for (const o of S.orbs) drawOrb(o);
+      for (const k of S.rocks) drawRock(k);
+      for (const p of S.parts) {
+        ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+        ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+      if (S.mode === 'play') drawShip(shipX(), S.y);
+      drawHud();
+    }
+    ctx.restore();
+  }
+
+  /* ---------- Loop & controls ---------- */
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    updateMic(dt);
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  let wake = null;
+  async function keepAwake() {
+    try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => {
+    last = performance.now();
+    if (document.visibilityState === 'visible') {
+      if (mic.ready && mic.ctx.state !== 'running') mic.ctx.resume().catch(() => {});
+      if (S.mode === 'play') keepAwake();
+    }
+  });
+
+  async function start() {
+    const err = $('err'); err.hidden = true;
+    try {
+      await initMic();
+    } catch (e) {
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      err.textContent = denied
+        ? 'SpaceVoice needs the microphone to steer. Allow microphone access for this page in your browser settings, then try again.'
+        : (e && e.name === 'NotFoundError' ? 'No microphone was found on this device.' : (e && e.message) || 'Could not start the microphone.');
+      err.hidden = false;
+      $('menu').hidden = false; $('over').hidden = true;
+      return;
+    }
+    $('menu').hidden = true; $('over').hidden = true;
+    reset(); keepAwake();
+  }
+  $('startBtn').addEventListener('click', start);
+  $('againBtn').addEventListener('click', start);
+
+  window.__spacevoice = { S, mic };
+})();
+</script>
+</body>
+</html>
